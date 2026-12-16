@@ -97,6 +97,7 @@ fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
         let info = objc2_foundation::NSProcessInfo::processInfo();
         let version = info.operatingSystemVersion();
         let release = match version.majorVersion {
+            13 => "Ventura",
             14 => "Sonoma",
             15 => "Sequoia",
             26 => "Tahoe",

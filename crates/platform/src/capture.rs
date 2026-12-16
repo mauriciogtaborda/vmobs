@@ -11,11 +11,12 @@ use objc2_av_foundation::{
     AVAuthorizationStatus, AVCaptureAudioDataOutput, AVCaptureAudioDataOutputSampleBufferDelegate,
     AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceFormat, AVCaptureDeviceInput,
     AVFrameRateRange,
-    AVCaptureDevicePosition, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeContinuityCamera,
-    AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeMicrophone, AVCaptureOutput, AVCaptureSession,
+    AVCaptureDevicePosition, AVCaptureDeviceType, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureOutput,
+    AVCaptureSession,
     AVCaptureSessionPreset1280x720, AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate,
     AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo,
 };
+use objc2_core_foundation::CGRect;
 use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMClock, CMSampleBuffer, CMTime, CMTimeFlags, CMVideoFormatDescriptionGetDimensions};
 use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
@@ -276,6 +277,37 @@ unsafe fn display_filter(
     }
 }
 
+/// Píxeles por punto de la pantalla `id` (2 en Retina), según su modo actual.
+fn display_scale(id: u32, width_points: f64) -> f64 {
+    let mode = objc2_core_graphics::CGDisplayCopyDisplayMode(id);
+    let pixels = objc2_core_graphics::CGDisplayMode::pixel_width(mode.as_deref()) as f64;
+    if width_points >= 1.0 && pixels >= 1.0 { pixels / width_points } else { 1.0 }
+}
+
+/// Escala de la pantalla en la que está el centro de la ventana `frame` (la
+/// mayor de todas si no está en ninguna). Marcos en coordenadas globales.
+///
+/// # Safety
+/// `displays` son pantallas válidas de ScreenCaptureKit.
+unsafe fn window_scale(frame: CGRect, displays: &NSArray<SCDisplay>) -> f64 {
+    let center = (frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+    let mut best = 1.0f64;
+    for display in displays.iter() {
+        // SAFETY: ver la función.
+        let (id, d) = unsafe { (display.displayID(), display.frame()) };
+        let scale = display_scale(id, d.size.width);
+        let inside = center.0 >= d.origin.x
+            && center.0 < d.origin.x + d.size.width
+            && center.1 >= d.origin.y
+            && center.1 < d.origin.y + d.size.height;
+        if inside {
+            return scale;
+        }
+        best = best.max(scale);
+    }
+    best
+}
+
 /// Qué capturar.
 #[derive(Clone, Debug)]
 pub enum StreamTarget {
@@ -368,11 +400,15 @@ impl ScreenStream {
                 let config = SCStreamConfiguration::new();
                 let displays = content.displays();
                 let mut display_id = None;
+                // Marco en puntos y escala de la fuente, para macOS 13 (ver más abajo).
+                let mut legacy_geometry = None;
                 let filter = match target {
                     StreamTarget::Display { id, cursor } => {
                         let exact = displays.iter().find(|d| d.displayID() == *id);
                         let display = if options.exact_display { exact? } else { exact.or_else(|| displays.iter().next())? };
                         display_id = Some(display.displayID());
+                        let frame = display.frame();
+                        legacy_geometry = Some((frame, display_scale(display.displayID(), frame.size.width)));
                         config.setShowsCursor(*cursor);
                         display_filter(&display, content, options.hide_notifications)
                     }
@@ -381,6 +417,8 @@ impl ScreenStream {
                         // Como con `fetch_shareable(true, …)`: una ventana minimizada o
                         // en otro escritorio no se captura (se espera a que vuelva).
                         let window = windows.iter().find(|w| w.windowID() == *id && w.isOnScreen())?;
+                        let frame = window.frame();
+                        legacy_geometry = Some((frame, window_scale(frame, &displays)));
                         config.setShowsCursor(false);
                         SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
                     }
@@ -397,14 +435,27 @@ impl ScreenStream {
                 } else {
                     // Captura a resolución Retina nativa (hasta 4K, 3840×2160) para que el
                     // compositor Metal reduzca con filtro Lanczos y los recortes no pierdan nitidez.
-                    let rect = filter.contentRect();
-                    let scale = (filter.pointPixelScale() as f64).max(1.0);
+                    // `contentRect`, `pointPixelScale` y `captureResolution` son de macOS 14.
+                    // En macOS 13 el tamaño sale del marco de la pantalla o ventana y de la
+                    // escala de su pantalla; con ancho y alto en píxeles, ScreenCaptureKit
+                    // ya captura a resolución nativa.
+                    let modern: bool = msg_send![&*filter, respondsToSelector: objc2::sel!(pointPixelScale)];
+                    let (rect, scale) = if modern {
+                        (filter.contentRect(), filter.pointPixelScale() as f64)
+                    } else {
+                        legacy_geometry?
+                    };
+                    let scale = scale.max(1.0);
                     let (pw, ph) = (rect.size.width * scale, rect.size.height * scale);
                     if !pw.is_finite() || !ph.is_finite() || pw < 1.0 || ph < 1.0 {
                         return None;
                     }
                     let fit = capture_scale((pw, ph), options.canvas);
-                    config.setCaptureResolution(SCCaptureResolutionType::Best);
+                    let has_resolution: bool =
+                        msg_send![&*config, respondsToSelector: objc2::sel!(setCaptureResolution:)];
+                    if has_resolution {
+                        config.setCaptureResolution(SCCaptureResolutionType::Best);
+                    }
                     config.setWidth(((pw * fit).round() as usize).clamp(2, 16384) & !1);
                     config.setHeight(((ph * fit).round() as usize).clamp(2, 16384) & !1);
                     config.setMinimumFrameInterval(options.interval);
@@ -621,21 +672,45 @@ fn describe(device: &AVCaptureDevice) -> Option<Device> {
     }
 }
 
+/// Constante `AVCaptureDeviceType` de AVFoundation buscada al ejecutar, no al
+/// enlazar: las que llegaron en macOS 14 no existen en macOS 13 y, enlazadas
+/// directamente, dyld no dejaría ni abrir la app allí ("Symbol not found").
+fn device_type(symbol: &std::ffi::CStr) -> Option<&'static AVCaptureDeviceType> {
+    // SAFETY: `dlsym` con `RTLD_DEFAULT` busca en las imágenes ya cargadas
+    // (AVFoundation lo está: la app la enlaza). Si existe, el símbolo es una
+    // constante `AVCaptureDeviceType` (`NSString *`) del framework, inicializada
+    // por dyld antes de `main` e inmutable durante todo el proceso.
+    unsafe {
+        let ptr = libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr()).cast::<*const AVCaptureDeviceType>();
+        if ptr.is_null() {
+            return None;
+        }
+        (*ptr).as_ref()
+    }
+}
+
 /// Cámaras (`video`) o micrófonos disponibles.
 pub fn list_devices(video: bool) -> Vec<Device> {
     let Some(media) = media_type(video) else { return Vec::new() };
     autoreleasepool(|_| {
         // SAFETY: constantes del framework y tipo de medio válido.
         unsafe {
-            let types = if video {
-                NSArray::from_slice(&[
-                    AVCaptureDeviceTypeBuiltInWideAngleCamera,
-                    AVCaptureDeviceTypeExternal,
-                    AVCaptureDeviceTypeContinuityCamera,
-                ])
+            // `External`, `Microphone` y `ContinuityCamera` son de macOS 14: en macOS 13
+            // se usan sus equivalentes anteriores (las cámaras Continuity aparecen
+            // allí como externas).
+            let external = device_type(c"AVCaptureDeviceTypeExternal")
+                .or_else(|| device_type(c"AVCaptureDeviceTypeExternalUnknown"));
+            let types: Vec<&AVCaptureDeviceType> = if video {
+                [Some(AVCaptureDeviceTypeBuiltInWideAngleCamera), external, device_type(c"AVCaptureDeviceTypeContinuityCamera")]
+                    .into_iter()
+                    .flatten()
+                    .collect()
             } else {
-                NSArray::from_slice(&[AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal])
+                let microphone = device_type(c"AVCaptureDeviceTypeMicrophone")
+                    .or_else(|| device_type(c"AVCaptureDeviceTypeBuiltInMicrophone"));
+                [microphone, external].into_iter().flatten().collect()
             };
+            let types = NSArray::from_slice(&types);
             let session = AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
                 &types,
                 Some(media),
