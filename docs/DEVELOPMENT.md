@@ -1,6 +1,6 @@
 # Development
 
-Requires macOS 14 or later and stable Rust.
+Requires macOS 13 Ventura or later and stable Rust. Builds for Apple Silicon and Intel (see [macOS 13 and Intel Macs](#macos-13-and-intel-macs)).
 
 ```sh
 cargo run --release          # run
@@ -11,6 +11,8 @@ cargo test                   # tests, including UI tests in a headless window (r
 ./scripts/licenses.sh        # regenerate THIRD_PARTY_LICENSES.md after changing dependencies
 ./scripts/release.sh 0.2.0   # publish a release (see below)
 ```
+
+`bundle.sh` builds for the Mac it runs on. `MIDULIVE_ARCH=x86_64` builds for Intel Macs and `MIDULIVE_ARCH=universal` builds one binary for both (with `lipo`); it adds the Rust target with `rustup` if it's missing. `package.sh` and `release.sh` read the same variable and name the zip after it (`-macos-arm64`, `-macos-x86_64` or `-macos-universal`).
 
 `cargo fast` disables local ThinLTO only for the Midulive binary. It keeps the dev optimization level and leaves dependencies and release builds unchanged. Use the same command between edits to reuse the incremental cache.
 
@@ -40,7 +42,7 @@ Environment variables with the same names work too, at build time or at run time
 
 Releases are built and signed on the maintainer's Mac. No signing certificate or notarization key is stored on GitHub, and no CI builds releases.
 
-`release.sh` commits `chore(release): v0.2.0` and runs `scripts/package.sh`, which signs the app with the hardened runtime, notarizes it and staples the ticket. It then pushes the commit with the tag `v0.2.0` and creates the GitHub release with `Midulive-X.Y.Z-macos-arm64.zip`, its SHA-256 and notes grouped from the conventional commits since the previous tag. Last, it points the Homebrew cask in [midudev/homebrew-tap](https://github.com/midudev/homebrew-tap) (`Casks/midulive.rb`) to the new version and its SHA-256. If anything fails before the push, it undoes the release commit.
+`release.sh` commits `chore(release): v0.2.0` and runs `scripts/package.sh`, which signs the app with the hardened runtime, notarizes it and staples the ticket. It then pushes the commit with the tag `v0.2.0` and creates the GitHub release with `Midulive-X.Y.Z-macos-arm64.zip` (or the `MIDULIVE_ARCH` one), its SHA-256 and notes grouped from the conventional commits since the previous tag. Last, it points the Homebrew cask in [midudev/homebrew-tap](https://github.com/midudev/homebrew-tap) (`Casks/midulive.rb`) to the new version and its SHA-256. If anything fails before the push, it undoes the release commit.
 
 It needs, on that Mac:
 
@@ -63,6 +65,19 @@ The installed app asks GitHub for the latest release when it opens and every 6 h
 The profile remembers the last version that opened it (`last_version`). When a newer one opens it, the app reads the notes of every release in between from GitHub and shows them as a timeline, so skipping versions loses nothing. Profiles saved before that field existed count as coming from 0.4.0. Without network, it tries again the next time.
 
 The download and verification have a network test (`cargo test -- --ignored downloads_and_verifies_the_latest_release`), and `MIDULIVE_UPDATE_FROM` (see Diagnostics) rehearses the whole update against the latest release.
+
+## macOS 13 and Intel Macs
+
+The minimum is macOS 13 Ventura (`LSMinimumSystemVersion` in `resources/Info.plist`, `MACOSX_DEPLOYMENT_TARGET` in `.cargo/config.toml`). Everything newer than that is looked up at run time, never linked directly: a symbol missing from the system would stop dyld from opening the app at all.
+
+- **Cameras and microphones**: `AVCaptureDeviceTypeExternal`, `…Microphone` and `…ContinuityCamera` are macOS 14 constants. `platform::capture` looks them up with `dlsym` and falls back to `…ExternalUnknown` and `…BuiltInMicrophone`. On macOS 13 an iPhone used as a Continuity Camera shows up as an external camera.
+- **Screen and window capture**: `SCContentFilter.contentRect`/`pointPixelScale` and `SCStreamConfiguration.captureResolution` are macOS 14. On macOS 13 the capture size comes from the display or window frame and the pixel scale of its display (`CGDisplayMode`), which still captures at native resolution.
+- **Browser sources**: `WKPreferences.inactiveSchedulingPolicy` is macOS 14. On macOS 13 only the occlusion detection is turned off, which keeps off-screen pages animating.
+- **Encoder**: Intel Macs without a hardware encoder for the chosen codec (HEVC on older Intel CPUs, for example) fall back to VideoToolbox's software encoder, and the GPU panel says so. Prefer H.264 there.
+- **Background removal** runs on the GPU instead of the Neural Engine: slower, so turn on **Fast cutout** in the camera source on older Intel Macs.
+- **Updates**: the app downloads the zip of its own architecture, or the universal one, never another architecture's.
+
+Methods added after macOS 13 are called only after `respondsToSelector:`, as `isAutoVideoFrameRateEnabled` already was. Do the same with any new API, and test on a macOS 13 Mac (or VM) before a release.
 
 ## Website
 

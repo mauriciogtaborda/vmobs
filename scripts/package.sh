@@ -1,8 +1,11 @@
 #!/bin/sh
 # Compila, firma y empaqueta la versión de Cargo.toml para publicarla:
 #
-#   dist/Midulive-X.Y.Z-macos-arm64.zip         la app
-#   dist/Midulive-X.Y.Z-macos-arm64.zip.sha256  su suma
+#   dist/Midulive-X.Y.Z-macos-ARCH.zip          la app
+#   dist/Midulive-X.Y.Z-macos-ARCH.zip.sha256   su suma
+#
+# ARCH es MIDULIVE_ARCH (ver scripts/bundle.sh): arm64 por defecto, x86_64 para Macs
+# Intel o universal para las dos.
 #   dist/release-notes.md                       novedades desde la versión anterior
 #
 # Lo usa scripts/release.sh (también con --dry-run). Todo ocurre en este Mac.
@@ -17,7 +20,8 @@ cd "$(dirname "$0")/.."
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP=dist/Midulive.app
-ZIP="dist/Midulive-$VERSION-macos-arm64.zip"
+export MIDULIVE_ARCH="${MIDULIVE_ARCH:-arm64}"
+ZIP="dist/Midulive-$VERSION-macos-$MIDULIVE_ARCH.zip"
 NOTES=dist/release-notes.md
 
 # Sin Client ID de Twitch la app publicada no podría iniciar sesión en Twitch.
@@ -74,7 +78,7 @@ section() {
 section feat "New"
 section fix "Fixes"
 section perf "Performance"
-printf '## Install\n\nUnzip and move **Midulive** to Applications, or install it with Homebrew:\n\n```sh\nbrew install --cask midudev/tap/midulive\n```\n\nRequires macOS 14 or later on Apple Silicon.\n' >> "$NOTES"
+printf '## Install\n\nUnzip and move **Midulive** to Applications, or install it with Homebrew:\n\n```sh\nbrew install --cask midudev/tap/midulive\n```\n\nRequires macOS 13 Ventura or later, on Apple Silicon or Intel (`-x86_64` or `-universal` zip).\n' >> "$NOTES"
 
 echo "Paquete: $ZIP"
 echo "Notas: $NOTES"

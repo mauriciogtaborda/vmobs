@@ -18,6 +18,9 @@ use std::time::Duration;
 
 /// Repositorio de GitHub del que salen las versiones.
 pub const REPO: &str = "midudev/midulive";
+
+/// Arquitectura en el nombre de los zips publicados (`Midulive-X.Y.Z-macos-ARCH.zip`).
+const ARCH: &str = if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64" };
 const BUNDLE_ID: &str = "dev.midu.midulive";
 /// Equipo del certificado «Developer ID Application» que firma las versiones.
 const TEAM_ID: &str = "P4DNBM9D8V";
@@ -143,8 +146,14 @@ fn newer_release(release: GitHubRelease, current: &Version) -> Result<Option<Rel
     if release.draft || release.prerelease || version <= *current {
         return Ok(None);
     }
-    let zip_name = format!("Midulive-{version}-macos-arm64.zip");
     let asset = |name: &str| release.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
+    // El zip de esta arquitectura o, si no lo hay, el universal: un Mac Intel nunca
+    // se instala la versión sólo para Apple Silicon.
+    let own = format!("Midulive-{version}-macos-{ARCH}.zip");
+    let zip_name = [own.clone(), format!("Midulive-{version}-macos-universal.zip")]
+        .into_iter()
+        .find(|name| asset(name).is_some())
+        .unwrap_or(own);
     let missing = || anyhow!(trf!("La versión {version} no trae {zip_name}", "Version {version} has no {zip_name}"));
     Ok(Some(Release {
         zip_url: asset(&zip_name).ok_or_else(missing)?,
@@ -494,11 +503,12 @@ mod tests {
 
     #[test]
     fn picks_newer_releases_with_their_zip() {
-        let zip = ["Midulive-0.4.0-macos-arm64.zip", "Midulive-0.4.0-macos-arm64.zip.sha256"];
+        let names = [format!("Midulive-0.4.0-macos-{ARCH}.zip"), format!("Midulive-0.4.0-macos-{ARCH}.zip.sha256")];
+        let zip = [names[0].as_str(), names[1].as_str()];
         let release = newer_release(github("v0.4.0", &zip), &v("0.3.0")).unwrap().unwrap();
         assert_eq!(release.version, v("0.4.0"));
-        assert_eq!(release.zip_url, "https://example.com/Midulive-0.4.0-macos-arm64.zip");
-        assert_eq!(release.sha256_url, "https://example.com/Midulive-0.4.0-macos-arm64.zip.sha256");
+        assert_eq!(release.zip_url, format!("https://example.com/Midulive-0.4.0-macos-{ARCH}.zip"));
+        assert_eq!(release.sha256_url, format!("https://example.com/Midulive-0.4.0-macos-{ARCH}.zip.sha256"));
         assert_eq!(release.notes, "## New\n\n- something");
         assert!(newer_release(github("v0.4.0", &zip), &v("0.4.0")).unwrap().is_none(), "la misma");
         assert!(newer_release(github("v0.4.0", &zip), &v("0.5.0")).unwrap().is_none(), "una anterior");
@@ -509,11 +519,25 @@ mod tests {
     }
 
     #[test]
+    fn picks_the_zip_of_this_architecture_or_the_universal_one() {
+        let other = if ARCH == "arm64" { "x86_64" } else { "arm64" };
+        let only_other = [format!("Midulive-0.4.0-macos-{other}.zip"), format!("Midulive-0.4.0-macos-{other}.zip.sha256")];
+        let names: Vec<&str> = only_other.iter().map(String::as_str).collect();
+        assert!(newer_release(github("v0.4.0", &names), &v("0.3.0")).is_err(), "nunca el de otra arquitectura");
+
+        let universal = ["Midulive-0.4.0-macos-universal.zip", "Midulive-0.4.0-macos-universal.zip.sha256"];
+        let with_universal: Vec<&str> = names.iter().copied().chain(universal).collect();
+        let release = newer_release(github("v0.4.0", &with_universal), &v("0.3.0")).unwrap().unwrap();
+        assert_eq!(release.zip_url, "https://example.com/Midulive-0.4.0-macos-universal.zip");
+        assert_eq!(release.sha256_url, "https://example.com/Midulive-0.4.0-macos-universal.zip.sha256");
+    }
+
+    #[test]
     fn parses_the_github_answer() {
         let json = r#"{"tag_name":"v0.3.0","html_url":"https://github.com/midudev/midulive/releases/tag/v0.3.0",
             "draft":false,"prerelease":false,"body":null,"assets":[
-            {"name":"Midulive-0.3.0-macos-arm64.zip","browser_download_url":"https://x/z"},
-            {"name":"Midulive-0.3.0-macos-arm64.zip.sha256","browser_download_url":"https://x/s"}]}"#;
+            {"name":"Midulive-0.3.0-macos-universal.zip","browser_download_url":"https://x/z"},
+            {"name":"Midulive-0.3.0-macos-universal.zip.sha256","browser_download_url":"https://x/s"}]}"#;
         let release: GitHubRelease = serde_json::from_str(json).unwrap();
         assert_eq!(newer_release(release, &v("0.2.0")).unwrap().unwrap().notes, "");
     }

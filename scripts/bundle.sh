@@ -15,6 +15,12 @@
 #   ./scripts/bundle.sh              compila, firma e instala
 #   ./scripts/bundle.sh --no-install sólo genera dist/Midulive.app
 #   ./scripts/bundle.sh --pending    instala ya lo pendiente, si Midulive está cerrada
+#
+# Arquitectura (MIDULIVE_ARCH): por defecto la de este Mac; `arm64` (Apple Silicon),
+# `x86_64` (Macs Intel, p. ej. los que se quedan en macOS 13 Ventura) o `universal`
+# (las dos en un mismo binario, con lipo). Sin rustup, el destino ya ha de estar instalado.
+#
+#   MIDULIVE_ARCH=universal ./scripts/bundle.sh --no-install
 set -eu
 cd "$(dirname "$0")/.."
 SELF="$PWD/scripts/bundle.sh"
@@ -112,13 +118,29 @@ esac
 INSTALL=1
 [ "${1:-}" = "--no-install" ] && INSTALL=0
 
-cargo build --release
+ARCH=${MIDULIVE_ARCH:-$(uname -m)}
+case $ARCH in
+arm64) TARGETS=aarch64-apple-darwin ;;
+x86_64) TARGETS=x86_64-apple-darwin ;;
+universal) TARGETS="aarch64-apple-darwin x86_64-apple-darwin" ;;
+*) echo "Error: MIDULIVE_ARCH no válida: $ARCH (arm64, x86_64 o universal)" >&2; exit 1 ;;
+esac
+BINARIES=
+for target in $TARGETS; do
+	if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx "$target"; then
+		rustup target add "$target"
+	fi
+	cargo build --release --target "$target"
+	BINARIES="$BINARIES target/$target/release/midulive"
+done
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/midulive "$APP/Contents/MacOS/midulive"
+# Con una sola arquitectura lipo sólo copia el binario.
+# shellcheck disable=SC2086 # BINARIES es una lista de rutas sin espacios.
+lipo -create $BINARIES -output "$APP/Contents/MacOS/midulive"
 cp resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 [ -f resources/AppIcon.icns ] && cp resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -139,7 +161,7 @@ if [ -z "$IDENTITY" ]; then
 	IDENTITY=-
 fi
 codesign --force --sign "$IDENTITY" --entitlements resources/entitlements.plist "$APP"
-echo "Listo: $APP ($VERSION)"
+echo "Listo: $APP ($VERSION, $ARCH)"
 
 if [ "$INSTALL" = 1 ]; then
 	locked stage_and_install

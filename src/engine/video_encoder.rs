@@ -243,27 +243,39 @@ fn open_session(cfg: &VideoEncoderConfig, input_size: (u32, u32), kbps: u32, ctx
     let start = trace_timings.then(std::time::Instant::now);
     let hevc = cfg.kind.is_hevc();
     let codec = if hevc { kCMVideoCodecType_HEVC } else { kCMVideoCodecType_H264 };
-    let spec = dict();
-    match cfg.kind {
-        EncoderKind::H264Hardware | EncoderKind::HevcHardware => {
-            set_bool(&spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder(), true);
-            set_bool(&spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder(), true);
-        }
-        EncoderKind::H264Software => {
-            set_bool(&spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder(), false);
-        }
-    }
     let generation = ctx.generation.load(Ordering::Acquire) + 1;
-    let callback_ctx = ctx.clone();
-    let session = CompressionSession::new(
-        cfg.width as i32,
-        cfg.height as i32,
-        codec,
-        Some(as_cfdict(&spec)),
-        // Los frames salen del pool NV12 del compositor con este tamaño.
-        Some((input_size.0, input_size.1, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)),
-        move |sample| on_output(&callback_ctx, generation, sample),
-    );
+    let create = |require_hardware: bool| {
+        let spec = dict();
+        match cfg.kind {
+            EncoderKind::H264Hardware | EncoderKind::HevcHardware => {
+                set_bool(&spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder(), true);
+                set_bool(&spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder(), require_hardware);
+            }
+            EncoderKind::H264Software => {
+                set_bool(&spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder(), false);
+            }
+        }
+        let callback_ctx = ctx.clone();
+        CompressionSession::new(
+            cfg.width as i32,
+            cfg.height as i32,
+            codec,
+            Some(as_cfdict(&spec)),
+            // Los frames salen del pool NV12 del compositor con este tamaño.
+            Some((input_size.0, input_size.1, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)),
+            move |sample| on_output(&callback_ctx, generation, sample),
+        )
+    };
+    let mut session = create(true);
+    if let Err(status) = &session
+        && cfg.kind != EncoderKind::H264Software
+    {
+        // Macs Intel antiguas (sin T2 o con una GPU sin el códec) no tienen ese
+        // codificador por hardware: VideoToolbox elige entonces el de software y
+        // el diagnóstico de la GPU avisa de que no se usa el hardware.
+        log::warn!("VideoToolbox: sin {} por hardware ({status}); se prueba sin exigirlo", cfg.kind.label());
+        session = create(false);
+    }
     let session = match session {
         Ok(session) => session,
         Err(status) => bail!(

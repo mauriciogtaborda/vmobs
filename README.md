@@ -58,11 +58,11 @@ brew install --cask midudev/tap/midulive
 
 Or by hand:
 
-1. Download the latest `Midulive-…-macos-arm64.zip` from [Releases](https://github.com/midudev/midulive/releases/latest).
+1. Download the latest `Midulive-…-macos-arm64.zip` (Apple Silicon) or `-x86_64` / `-universal` (Intel) from [Releases](https://github.com/midudev/midulive/releases/latest).
 2. Unzip it and move **Midulive** to Applications.
 3. Open it, add your stream keys in **Settings → Stream** (`⌘,`) and hold **Start Streaming**.
 
-Requires macOS 14 or later on Apple Silicon.
+Requires macOS 13 Ventura or later, on Apple Silicon or Intel. See [macOS 13 and Intel Macs](docs/DEVELOPMENT.md#macos-13-and-intel-macs) for what changes on older Macs.
 
 ## Build from source
 

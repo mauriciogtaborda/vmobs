@@ -94,7 +94,14 @@ impl WebPage {
             unsafe {
                 let config = WKWebViewConfiguration::new(mtm);
                 // Fuera de pantalla WebKit pararía los temporizadores y las animaciones.
-                config.preferences().setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+                // `inactiveSchedulingPolicy` es de macOS 14; en macOS 13 basta con
+                // desactivar la detección de oclusión (`set_awake`).
+                let preferences = config.preferences();
+                let has_policy: bool =
+                    objc2::msg_send![&*preferences, respondsToSelector: objc2::sel!(setInactiveSchedulingPolicy:)];
+                if has_policy {
+                    preferences.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+                }
                 config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::None);
                 if let Some(source) = user_script {
                     let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(

@@ -1,0 +1,46 @@
+# Compila Midulive en macOS (sin firma de Developer ID: firma ad-hoc) y corre los
+# tests en una Mac Intel. Sube la app universal (Apple Silicon + Intel) como artefacto.
+name: macOS build
+
+on:
+  push:
+    branches: [feat/macos-13-ventura]
+  workflow_dispatch:
+
+jobs:
+  test-intel:
+    name: Tests (Intel, x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+
+  bundle:
+    name: App universal
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - name: Compilar y empaquetar
+        run: MIDULIVE_ARCH=universal ./scripts/bundle.sh --no-install
+      - name: Comprobar arquitecturas y macOS mínimo
+        run: |
+          BIN=dist/Midulive.app/Contents/MacOS/midulive
+          lipo -archs "$BIN"
+          for arch in arm64 x86_64; do
+            minos=$(vtool -arch "$arch" -show-build "$BIN" | awk '/minos/ {print $2}')
+            echo "$arch: minos $minos"
+            [ "$minos" = 13.0 ] || { echo "minos esperado 13.0" >&2; exit 1; }
+          done
+          /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' dist/Midulive.app/Contents/Info.plist
+          codesign --verify --verbose dist/Midulive.app
+      - name: Comprimir
+        run: ditto -c -k --keepParent dist/Midulive.app dist/Midulive-macos-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Midulive-macos-universal
+          path: dist/Midulive-macos-universal.zip
+          retention-days: 30

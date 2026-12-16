@@ -70,7 +70,7 @@ trap 'exit 130' INT TERM
 ./scripts/package.sh
 xcrun stapler validate dist/Midulive.app >/dev/null || die "la app no ha salido notarizada"
 
-ZIP="dist/Midulive-$VERSION-macos-arm64.zip"
+ZIP="dist/Midulive-$VERSION-macos-${MIDULIVE_ARCH:-arm64}.zip"
 NOTES=dist/release-notes.md
 git tag "$TAG"
 git push --quiet --atomic origin main "refs/tags/$TAG"
