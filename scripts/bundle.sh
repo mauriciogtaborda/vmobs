@@ -41,7 +41,29 @@ notify() {
 
 # Todo lo que toca /Applications o dist/pending va bajo un candado: una instalación a mano y
 # el que espera al cierre no se pisan.
-locked() { mkdir -p "$PENDING_DIR"; lockf -k "$PENDING_DIR/.lock" "$SELF" --locked "$@"; }
+locked() {
+	mkdir -p "$PENDING_DIR"
+	if command -v lockf >/dev/null 2>&1; then
+		lockf -k "$PENDING_DIR/.lock" "$SELF" --locked "$@"
+		return
+	fi
+	# macOS 13 no trae lockf: candado con mkdir (atómico). Si quien lo tenía ya no
+	# está en marcha (lo mataron), el candado se da por libre.
+	LOCK_DIR=$PENDING_DIR/.lockdir
+	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+		if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+			rm -rf "$LOCK_DIR"
+		else
+			sleep 0.2
+		fi
+	done
+	echo $$ >"$LOCK_DIR/pid"
+	lock_status=0
+	"$SELF" --locked "$@" || lock_status=$?
+	rm -rf "$LOCK_DIR"
+	return $lock_status
+}
 
 install_pending() {
 	[ -d "$PENDING" ] || return $NOTHING
